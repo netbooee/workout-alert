@@ -2,6 +2,8 @@
 // queries we sync. Everything returned here is plain data (no native proxies).
 
 import {
+  AuthorizationRequestStatus,
+  getRequestStatusForAuthorization,
   isHealthDataAvailable,
   queryStatisticsCollectionForQuantity,
   queryWorkoutSamplesWithAnchor,
@@ -13,6 +15,7 @@ import {
 } from '@kingstinct/react-native-healthkit';
 
 import type { DailyStat, HealthWorkoutInput } from '@/lib/health/mapping';
+import { PERMISSION_TIMEOUT_MS, QUERY_TIMEOUT_MS, withTimeout } from '@/lib/health/timeout';
 import { startOfDay } from '@/lib/week';
 
 const READ_TYPES = [
@@ -25,16 +28,25 @@ const READ_TYPES = [
 ] as const;
 
 export function healthAvailable(): boolean {
-  return isHealthDataAvailable();
+  try {
+    return isHealthDataAvailable();
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Shows the Health permission sheet (only the first time; iOS remembers the
- * answer). iOS never reveals whether read access was denied, so a denied
- * permission simply looks like no data.
+ * Shows the Health permission sheet, but only when iOS says the question
+ * hasn't been answered yet; iOS remembers the answer. iOS never reveals whether
+ * read access was denied, so a denied permission simply looks like no data.
+ *
+ * Every call is time-limited: on some devices (iPad running this iPhone app)
+ * HealthKit never calls back, and we must not wait on it forever.
  */
 export async function requestHealthPermissions(): Promise<void> {
-  await requestAuthorization({ toRead: READ_TYPES });
+  const status = await withTimeout(getRequestStatusForAuthorization({ toRead: READ_TYPES }), QUERY_TIMEOUT_MS);
+  if (status === AuthorizationRequestStatus.unnecessary) return;
+  await withTimeout(requestAuthorization({ toRead: READ_TYPES }), PERMISSION_TIMEOUT_MS);
 }
 
 export interface WorkoutChanges {
@@ -45,22 +57,25 @@ export interface WorkoutChanges {
 
 /** Workouts added or deleted since `anchor` (or since `since` on the first sync). */
 export async function fetchWorkoutChanges(since: Date, anchor?: string): Promise<WorkoutChanges> {
-  const res = await queryWorkoutSamplesWithAnchor({
-    limit: 0,
-    anchor,
-    filter: { date: { startDate: since } },
-  });
+  const res = await withTimeout(
+    queryWorkoutSamplesWithAnchor({
+      limit: 0,
+      anchor,
+      filter: { date: { startDate: since } },
+    }),
+    QUERY_TIMEOUT_MS,
+  );
 
   const workouts: HealthWorkoutInput[] = [];
   for (const w of res.workouts) {
     let avgHeartRate: number | undefined;
     let maxHeartRate: number | undefined;
     try {
-      const hr = await w.getStatistic('HKQuantityTypeIdentifierHeartRate', 'count/min');
+      const hr = await withTimeout(w.getStatistic('HKQuantityTypeIdentifierHeartRate', 'count/min'), QUERY_TIMEOUT_MS);
       avgHeartRate = hr?.averageQuantity?.quantity;
       maxHeartRate = hr?.maximumQuantity?.quantity;
     } catch {
-      // No heart rate recorded for this workout (e.g. logged manually).
+      // No heart rate recorded for this workout (e.g. logged manually), or HealthKit didn't answer.
     }
     workouts.push({
       uuid: w.uuid,
@@ -89,12 +104,15 @@ async function dailyCollection(
   unit: string,
   since: Date,
 ): Promise<DailyStat[]> {
-  const results = await queryStatisticsCollectionForQuantity(
-    identifier,
-    [statistic],
-    startOfDay(new Date()),
-    { day: 1 },
-    { filter: { date: { startDate: since } }, unit },
+  const results = await withTimeout(
+    queryStatisticsCollectionForQuantity(
+      identifier,
+      [statistic],
+      startOfDay(new Date()),
+      { day: 1 },
+      { filter: { date: { startDate: since } }, unit },
+    ),
+    QUERY_TIMEOUT_MS,
   );
   return results.map((r) => ({
     startDate: r.startDate,

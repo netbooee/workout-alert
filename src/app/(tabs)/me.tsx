@@ -35,6 +35,8 @@ import { useAppearancePref, type AppearancePref } from '@/lib/appearance';
 import { deleteAccount, signOut, useProfile, useUpdateProfile } from '@/lib/auth';
 import { friendlyError } from '@/lib/errors';
 import { tierInfo } from '@/lib/leagues';
+import { healthAvailable } from '@/lib/health/healthkit';
+import { HEALTH_UNAVAILABLE, refreshSummary } from '@/lib/health/refresh-summary';
 import { resetHealthSync, syncHealthData } from '@/lib/health/sync';
 import { mascotKind } from '@/lib/mascots';
 import { pickProfilePhoto, removeProfilePhotoFile, uploadProfilePhoto } from '@/lib/profile-photo';
@@ -134,11 +136,16 @@ export default function MeScreen() {
     );
 
   const resync = async () => {
+    if (!healthAvailable()) {
+      Alert.alert('Apple Health', HEALTH_UNAVAILABLE);
+      return;
+    }
     setResyncing(true);
     try {
       await resetHealthSync(profile.id);
-      await syncHealthData(profile.id);
+      const result = await syncHealthData(profile.id);
       await refetch();
+      Alert.alert('Apple Health', refreshSummary(result));
     } catch (e) {
       Alert.alert('Couldn’t refresh from Apple Health', friendlyError(e));
     } finally {

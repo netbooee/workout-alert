@@ -10,6 +10,7 @@ import {
   requestHealthPermissions,
 } from '@/lib/health/healthkit';
 import { mergeDailyStats, toWorkoutRow } from '@/lib/health/mapping';
+import { SYNC_TIMEOUT_MS, withTimeout } from '@/lib/health/timeout';
 import { supabase } from '@/lib/supabase';
 import { addDays, startOfWeek } from '@/lib/week';
 
@@ -38,9 +39,13 @@ export interface SyncResult {
 
 let inFlight: Promise<SyncResult> | null = null;
 
-/** Sync HealthKit → Supabase. Concurrent calls share one run. */
+/**
+ * Sync HealthKit → Supabase. Concurrent calls share one run. The run is
+ * time-limited so a HealthKit call that never answers can't leave every later
+ * sync (and the Refresh button) waiting on it forever.
+ */
 export function syncHealthData(userId: string): Promise<SyncResult> {
-  inFlight ??= runSync(userId).finally(() => {
+  inFlight ??= withTimeout(runSync(userId), SYNC_TIMEOUT_MS).finally(() => {
     inFlight = null;
   });
   return inFlight;
